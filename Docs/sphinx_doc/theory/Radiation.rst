@@ -1852,13 +1852,12 @@ does not age it. Double precision, the default, has no such limit.
 
 Limits of this part:
 
-- the masking of the snow by the canopy (DRM95 Eqs. 20-22) and the snow temperature under a
-  canopy (DRM95 Eq. 23) are not used. With ``seb_vegetation_type`` the albedo still treats
-  the snow as covering the canopy, and the melt uses the surface temperature. The heat
-  capacity uses the vegetation fraction without snow, where DRM95 Eq. 21 reduces it as snow
-  covers the canopy: a canopy over 0.9 of a column keeps 0.9 of :math:`C_s` under deep snow;
-- ``seb_soil_freezing_enable`` stops the run with this input: the soil ice takes its latent
-  heat with the heat capacity :math:`C_s` of the surface without snow;
+- without ``seb_snow_canopy_masking`` (below) the masking of the snow by the canopy (DRM95
+  Eqs. 20-22) and the snow temperature under a canopy (DRM95 Eq. 23) are not used. With
+  ``seb_vegetation_type`` the albedo then treats the snow as covering the canopy, and the
+  melt uses the surface temperature. The heat capacity uses the vegetation fraction without
+  snow, where DRM95 Eq. 21 reduces it as snow covers the canopy: a canopy over 0.9 of a
+  column keeps 0.9 of :math:`C_s` under deep snow;
 - a smaller heat capacity shortens the largest stable step of the explicit balance, and
   there is no check of it. With :math:`\lambda` the decrease of the net surface heating per
   kelvin of :math:`T_s` [W m\ :sup:`-2` K\ :sup:`-1`], :math:`T_s` oscillates for
@@ -1871,12 +1870,109 @@ Limits of this part:
   run goes on;
 - the density is averaged between levels as it is, not weighted by the snow mass;
 - the cover fractions keep the snow water equivalent as their measure. The snow depth
-  :math:`W_n/\rho_n` is not used (in DRM95 it enters only the canopy masking);
+  :math:`W_n/\rho_n` is not used (in DRM95 it enters only the canopy masking, below);
 - the longwave emissivity is unchanged by snow.
+
+**Masking of the snow by the canopy** (DRM95 Sec. 2.2.2-2.2.3, Eqs. 20-23), with
+``erf.radiation.seb_snow_canopy_masking`` (default off; it needs ``seb_snow_ageing_enable``,
+for the snow depth, ``seb_deep_prognostic_enable``, for the deep temperature of Eq. 23, and
+``seb_vegetation_type``, for a canopy).
+
+**Why:** without it the snow covers a forest as it covers the ground. A forest under
+50 kg m\ :sup:`-2` of snow then takes nearly the snow albedo, and it melts its snow with the
+temperature of the tree tops. DRM95 Sec. 2.1 names both as limits of their old scheme.
+
+*Snow on the canopy* (DRM95 Eq. 20, from Pitman et al. 1991). The snow covers the canopy by
+
+.. math::
+
+   p_{nv} = \frac{h_n}{h_n + 5\,z_0},
+   \qquad
+   h_n = \frac{W_n}{\rho_n},
+
+with :math:`h_n` the snow depth [m] and :math:`z_0` the roughness length of the vegetation
+[m]. Here :math:`z_0` is ``Z0MVT`` of the column's land-use category in the Noah-MP table
+(``seb_vegetation_type``, or the category of each column with
+``seb_vegetation_type_from_file``): 1.09 m for an evergreen needleleaf forest, 0.12 m for
+grassland. It is not the roughness length of the surface layer (``erf.most.z0``).
+
+*Apparent vegetation fraction* (DRM95 Eq. 21):
+
+.. math::
+
+   veg = veg_0\,(1 - p_{nv}),
+
+with :math:`veg_0` the snow-free vegetation fraction of the column
+(``seb_vegetation_fraction``). DRM95 uses this :math:`veg` in the heat capacity of their
+Eq. 16 (:math:`C` above), in the albedo and in the snow temperature below. The balance and the snow
+step form it from :math:`W_n` and :math:`\rho_n` at the start of the step.
+
+*Albedo* (DRM95 Eq. 22):
+
+.. math::
+
+   \alpha_t = (1 - veg)(1 - p_{ng})\,\alpha_g + (1 - veg)\,p_{ng}\,\alpha_n + veg\,\alpha_v.
+
+The balance holds one snow-free albedo per column, so here
+:math:`\alpha_g = \alpha_v` = the snow-free albedo, as Eq. 16 takes one heat capacity for the
+soil and the canopy. **What this does:** the part of the canopy that stands above the snow
+keeps its snow-free albedo. 50 kg m\ :sup:`-2` of snow of 250 kg m\ :sup:`-3` under a forest
+over 0.8 of a column with :math:`z_0` = 1.09 m gives :math:`veg` = 0.77, and an albedo of 0.27
+instead of 0.69 for a snow-free albedo of 0.15 and a snow albedo of 0.80. Without vegetation,
+or under snow that buries the canopy (:math:`veg = 0`), the albedo is that of Eq. 8.
+
+*Snow temperature under a canopy* (DRM95 Eq. 23). DRM95 take the daily mean surface
+temperature as closer to that of the snow under trees than the instantaneous :math:`T_s^*`,
+which belongs to the tree tops:
+
+.. math::
+
+   T_n = (1 - veg)\,T_s^* + veg\,T_p,
+
+with :math:`T_p` the deep temperature of the balance (``seb_t_deep``, the restoring
+temperature of the force-restore method) at the start of the step. DRM95's :math:`T_p` is
+the prognostic daily mean of ISBA. Here it is the deep temperature of
+``seb_deep_prognostic_enable``, which relaxes toward :math:`T_s` over
+``seb_restore_timescale_s``. **Why the masking needs it:** without the deep reservoir the
+deep temperature is ``seb_t_deep_default`` (300 K by default) at every step, and the snow
+under a canopy would melt faster than without the masking. The run stops instead. The melt
+of Eq. 24 uses :math:`T_n`,
+
+.. math::
+
+   F_n\,\Delta t = \min\!\left(\frac{\min\!\left(p_{nc}\,(T_n - T_{00}) / C_n,\;
+                     C\,(T_s^* - T_{00})\right)}{L_f},\; W_n'\right),
+   \qquad
+   T_s = T_s^* - \frac{L_f\,F_n\,\Delta t}{C},
+
+where snow lies, :math:`T_n > T_{00}` and :math:`T_s^* > T_{00}`. DRM95 does not say where
+the heat of this melt comes from. Here, as without the canopy, it comes from the surface and is
+at most the heat the surface holds above :math:`T_{00}`. So a warm deep soil under a surface
+below :math:`T_{00}` melts no snow, a cold deep soil delays the melt under a canopy, and the
+melt takes no more heat than the surface holds above :math:`T_{00}` (the rule that melts the
+last 10\ :sup:`-6` kg m\ :sup:`-2` whole can add up to :math:`L_f \times 10^{-6}`
+J m\ :sup:`-2`). Without vegetation :math:`T_n = T_s^*` and the melt is the one above.
+
+Limits of this part:
+
+- the evaporation keeps the snow-free vegetation fraction :math:`veg_0`: the canopy's latent
+  heat flux is not reduced as snow covers the canopy;
+- the canopy factor of the soil ice (Boone et al. 2000) keeps :math:`veg_0`;
+- the heat of the melt under the canopy, :math:`veg\,p_{nc}(T_p - T_{00})/C_n`, comes from
+  the surface, which includes the canopy's share of :math:`C`, not from the deep soil;
+- the roughness length of ``seb_snow_roughness`` (Eqs. 9-10) has no masking: it uses the
+  surface layer's :math:`z_0` and :math:`p_{nz0}`, not :math:`p_{nv}`;
+- :math:`z_0` of a column is the table's ``Z0MVT``; there is no input to set it apart from
+  the land-use category;
+- the vegetation fraction and :math:`z_0` come from the field that the surface layer forms
+  before the radiation of each step. A plotfile written before the first radiation call
+  shows the snow-free albedo, with or without the input;
+- the apparent vegetation fraction is not a plotfile variable.
 
 References: Douville, H., J.-F. Royer and J.-F. Mahfouf, 1995, Climate Dynamics, 12, 21-35.
 Boone, A., V. Masson, T. Meyers and J. Noilhan, 2000, J. Appl. Meteor., 39, 1544-1569 (the
-heat capacity and the density of ice).
+heat capacity and the density of ice). Pitman, A. J., Z.-L. Yang, J. G. Cogley and
+A. Henderson-Sellers, 1991, BMRC Research Report 32 (Eq. 20, as DRM95 cite it).
 
 .. _sec:TwoStreamForceRestoreSoilIce:
 
@@ -1974,7 +2070,7 @@ ice in each layer and puts its latent heat in that layer's temperature:
 
    \rho_w d_s \frac{dw_{sf}}{dt} = F_s, \qquad
    \rho_w d_s \frac{dq_s}{dt} = \dots - F_s, \qquad
-   C_s \frac{dT_s}{dt} = \dots + L_f F_s,
+   C_T \frac{dT_s}{dt} = \dots + L_f F_s,
 
 .. math::
 
@@ -1983,7 +2079,18 @@ ice in each layer and puts its latent heat in that layer's temperature:
    C_s \frac{dT_{\text{deep}}}{dt} = \dots + L_f F_p,
 
 where the dots stand for the terms of the balance and the hydrology above. The ice is
-bounded by :math:`0 \le w_{jf} \le w_{\text{sat}} - w_{\min}`.
+bounded by :math:`0 \le w_{jf} \le w_{\text{sat}} - w_{\min}`. :math:`C_T` is the heat
+capacity of the surface that the balance uses in the same step: :math:`C_s`, or with
+``seb_snow_ageing_enable`` the heat capacity :math:`C` of the surface with snow (DRM95
+Eq. 16, above), formed from the snow at the start of the step.
+
+**Why** :math:`C_T` **for the surface layer:** B00 Eq. (1) takes the latent heat of the
+surface ice with the total coefficient :math:`C_T^{*}` of the surface, the one the net
+radiation and the turbulent fluxes use, and Eq. (2) takes that of the lower layer with the
+soil's :math:`C_G^{*}`. With one :math:`C_T` the freezing and the balance hold the same heat
+for one surface temperature. Under 5 kg m\ :sup:`-2` of new snow (density 100 kg m\ :sup:`-3`)
+on bare ground, :math:`C_T` is 1.90 x 10\ :sup:`4` J m\ :sup:`-2` K\ :sup:`-1` for the
+default :math:`C_s` of 2 x 10\ :sup:`4`.
 
 **What this does:** freezing releases heat and holds a cooling soil near 273.16 K; melting
 takes heat and holds a warming soil there. For :math:`C_s` = 2 x 10\ :sup:`4`
@@ -1993,7 +2100,8 @@ which is 266 W m\ :sup:`-2` of latent heat.
 
 **Time integration.** While the first argument of a minimum applies, the layer's temperature
 relaxes toward :math:`T_f` at the rate
-:math:`r = (1 - p_{ng}) K_s\,\epsilon/(\tau_i C_I C_s)`, with :math:`\epsilon` held at its
+:math:`r = (1 - p_{ng}) K_s\,\epsilon/(\tau_i C_I C)`, with :math:`C = C_T` for the surface
+layer and :math:`C_s` for the lower layer and :math:`\epsilon` held at its
 value at the start of the step. The step integrates this exactly,
 
 .. math::
@@ -2056,7 +2164,7 @@ surface layer.
 
 .. math::
 
-   C_s\,\Delta T_s = L_f\,\rho_w d_s\,\Delta w_{sf}, \qquad
+   C_T\,\Delta T_s = L_f\,\rho_w d_s\,\Delta w_{sf}, \qquad
    C_s\,\Delta T_{\text{deep}} = L_f\,\rho_w (d_2 - d_s)\,\Delta w_{pf}.
 
 The column water budget of the hydrology above holds with
@@ -2081,8 +2189,8 @@ column residuals.
   0.034 m, which a 1 m column with a water content of 0.30 reaches at
   :math:`w_{pf}` = 0.011. A :math:`C_s` of 1.2 x 10\ :sup:`5` gives 0.2 m;
 - the coefficients of the force-restore equations do not change with ice (B00 appendix B:
-  :math:`C_G^{*}`, :math:`C_1^{*}`, :math:`C_2^{*}`, :math:`w_{seq}^{*}`). The balance uses
-  one input :math:`C_s` for the surface, so :math:`z_{f\max}` uses :math:`C_s` where B00
+  :math:`C_G^{*}`, :math:`C_1^{*}`, :math:`C_2^{*}`, :math:`w_{seq}^{*}`). The soil's heat
+  capacity is the one input :math:`C_s`, so :math:`z_{f\max}` uses :math:`C_s` where B00
   Eq. (14) has :math:`1/C_G^{*}`, and the latent heat of the lower layer changes
   :math:`T_{\text{deep}}` through :math:`C_s` as B00 Eq. (2) does through :math:`C_G`;
 - B00 Eq. (8) uses the snow fraction of the vegetation, :math:`p_{nc}`. The snow layer above

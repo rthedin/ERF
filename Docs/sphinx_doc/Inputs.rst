@@ -1153,6 +1153,18 @@ Notes
      is zeroed for that midpoint stage; with **erf.timestepping_type = RK2** the implicit solve is
      turned off entirely.
 
+-  | The **erf.implicit_*_diffusion** flags apply to every level, but a level whose PBL scheme
+     does its own column solve drops the components that scheme owns, and only that level does.
+     With **erf.pbl_type = NATIVE_SHOC** it drops the thermal, moisture and KE components, and
+     also the momentum unless **erf.shoc.momentum_transport = none**.  With
+     **erf.pbl_type = MYNNEDMF** and **erf.mynnedmf.coupling = tendency** it drops all four
+     (**erf.shoc.momentum_transport** does not apply).  A level left with no component has its
+     **erf.vert_implicit_fac** zeroed.  Other levels keep the implicit solve, so, for example,
+     an LES level nested under a SHOC level still solves its vertical diffusion implicitly.
+     A component whose domain boundary conditions in z the tridiagonal solve does not support
+     is instead turned off on every level, since the boundary conditions are the same at every
+     level.
+
 -  | The implicit vertical diffusion solves invert one tridiagonal system per column, so a
      column of the domain must lie entirely within a single grid.  If the grids at any level
      are decomposed in the vertical -- for example because **amr.max_grid_size_z** is smaller
@@ -1888,6 +1900,14 @@ prefixes "plt_line" and "plt_plane", respectively. Names for sampled data may op
 be provided with ``sample_line_name`` and/or ``sample_plane_name`` -- if provided, each
 line and/or plane must be named.
 
+Sampling may start later than the run does. ``erf.line_sampling_start_time`` and
+``erf.plane_sampling_start_time`` (seconds, default 0) give the elapsed time before which the
+line and the plane samplers write nothing. The time is counted from the start of the run, as for
+``erf.bndry_output_start_time``: the run's own start time is not added, and a restart does not
+count it anew. The samples written after the start time are those a run without a start time
+writes at the same steps; the start time removes the earlier ones and does not shift the later
+ones. ``erf.station_sampling_start_time`` does the same for the station time series below.
+
 A line runs along one direction, ``sample_line_dir``: its two ends must agree in the other two
 directions, and its lo end may not be above its hi end; ERF aborts otherwise. Lines given by
 ``sample_line_lo_real`` and ``sample_line_hi_real`` are not supported with moving terrain
@@ -2051,6 +2071,9 @@ List of Parameters
 | **erf.line_sampling_per**,         | Output frequency (time)                                  | Real               | -1               |
 | **erf.plane_sampling_per**         |                                                          |                    |                  |
 +------------------------------------+----------------------------------------------------------+--------------------+------------------+
+| **erf.line_sampling_start_time**,  | Elapsed time before which nothing is written; the        | Real, seconds      | 0.0              |
+| **erf.plane_sampling_start_time**  | samples after it are those of a run without a start time |                    |                  |
++------------------------------------+----------------------------------------------------------+--------------------+------------------+
 | **erf.do_line_sampling**           | Flag to do line sampling                                 | Boolean            | false            |
 +------------------------------------+----------------------------------------------------------+--------------------+------------------+
 | **erf.do_plane_sampling**          | Flag to do plane sampling                                | Boolean            | false            |
@@ -2179,6 +2202,7 @@ Example of Usage
 
    erf.do_plane_sampling = true              # Do plane sampling
    erf.plane_sampling_interval = 10          # Write plt files every 10 steps
+   erf.plane_sampling_start_time = 3600.0    # ... from one hour into the run on
    erf.sample_plane_lo   =  48.0  48.0  32.0 # Lo points for one plane
    erf.sample_plane_hi   = 320.0 320.0  32.0 # Hi points for one plane
    erf.sample_plane_dir  = 2                 # One plane with z normal
@@ -2331,6 +2355,11 @@ The series starts at the initial condition, as WRF's tslist output does; a
 restart does not repeat that row, since the run that wrote the file before
 already has it.
 
+With ``erf.station_sampling_start_time`` (seconds of elapsed time, default 0)
+the series starts later: no row is written before that time, the row at the
+initial condition included, and the rows after it are those a run without a
+start time writes.
+
 Rows are buffered in memory and written out every ``erf.station_buffer_steps``
 output steps, whenever a 2D or 3D plotfile or a checkpoint is written, and at the
 end of the run.  A run that aborts loses only the rows sampled since the last of
@@ -2432,6 +2461,9 @@ List of Parameters
 +------------------------------------+----------------------------------------------------------+--------------------+------------------+
 | **erf.station_sampling_per**       | Output frequency (time); one of this and                 | Real, seconds      | None             |
 |                                    | ``station_sampling_interval`` is required                |                    |                  |
++------------------------------------+----------------------------------------------------------+--------------------+------------------+
+| **erf.station_sampling_start_time**| Elapsed time before which no row is written, the row at  | Real, seconds      | 0.0              |
+|                                    | the initial condition included                           |                    |                  |
 +------------------------------------+----------------------------------------------------------+--------------------+------------------+
 | **erf.station_buffer_steps**       | Output steps buffered before the files are written       | Integer            | 100              |
 +------------------------------------+----------------------------------------------------------+--------------------+------------------+
@@ -4070,9 +4102,11 @@ List of Parameters
 +-----------------------------+----------------------------------------------------------+--------------------+------------------+
 | **erf.use_variable_beta_s** | with implicit substepping, use a beta_s that varies      | Boolean            | unset            |
 |                             | on the w-faces with the terrain slope and the vertical   |                    |                  |
-|                             | acoustic Courant number, in place of ``erf.beta_s``      |                    |                  |
-|                             | (see :ref:`TimeAdvance`).  If not given, turned on       |                    |                  |
-|                             | automatically on a terrain-fitted mesh where             |                    |                  |
+|                             | acoustic Courant number, in place of ``erf.beta_s``;     |                    |                  |
+|                             | beta_s is set so the maximum acoustic amplification      |                    |                  |
+|                             | factor per substep is 0.98 (stable with minimum          |                    |                  |
+|                             | dissipation; see :ref:`TimeAdvance`).  If not given,     |                    |                  |
+|                             | turned on automatically on a terrain-fitted mesh where   |                    |                  |
 |                             | ``erf.beta_s`` is below min(h_xi^2 + h_eta^2, 1) on any  |                    |                  |
 |                             | w-face; an explicit false keeps ``erf.beta_s``           |                    |                  |
 +-----------------------------+----------------------------------------------------------+--------------------+------------------+
@@ -4190,18 +4224,33 @@ List of Parameters
 +-----------------------------------+----------------------------------------------------------+------------------------------+--------------------+
 | **erf.real_width**                | Lateral boundary total width if use_real_bcs is true     | Integer                      | 0                  |
 +-----------------------------------+----------------------------------------------------------+------------------------------+--------------------+
-| **erf.avg_grid_faces_to_nodes**   | average the ``wrfinput`` / ``met_em`` heights onto the   | Boolean                      | false              |
-|                                   | nodes rather than reconstructing nodal heights whose     |                              |                    |
-|                                   | four-node average reproduces them                        |                              |                    |
+| **erf.terrain_reconstruction**    | how the nodal heights are built from the ``wrfinput`` /  | average, exact, lim4         | lim4               |
+|                                   | ``met_em`` heights, which sit at cell centers in x, y.   |                              |                    |
+|                                   | ``average``: each node is the mean of the cells around   |                              |                    |
+|                                   | it; with ``wrfinput`` this is done at every level and    |                              |                    |
+|                                   | ERF takes the file's vertical grid (formerly             |                              |                    |
+|                                   | ``erf.avg_grid_faces_to_nodes = true``).  ``exact`` and  |                              |                    |
+|                                   | ``lim4`` reconstruct only the surface and ERF builds its |                              |                    |
+|                                   | own vertical grid above it.  ``exact``: the four-node    |                              |                    |
+|                                   | average of the nodes reproduces the file's heights to    |                              |                    |
+|                                   | round-off, falling back to a regularized fit if the      |                              |                    |
+|                                   | nodes leave the range of the file; over rough terrain    |                              |                    |
+|                                   | this can leave a grid-scale sawtooth (#5531).  ``lim4``: |                              |                    |
+|                                   | each height is taken as a cell average and each node is  |                              |                    |
+|                                   | the fourth-order reconstruction from the 4 x 4 cells     |                              |                    |
+|                                   | around it, clamped to the range of its four cells        |                              |                    |
+|                                   | except at a resolved summit, ridge or valley floor: no   |                              |                    |
+|                                   | sawtooth and no spurious extrema; the four-node average  |                              |                    |
+|                                   | then differs from the file by an amount that is printed  |                              |                    |
 +-----------------------------------+----------------------------------------------------------+------------------------------+--------------------+
 | **erf.wrfinput_zlevels_from_file**| build the vertical grid from the domain-mean layer       | Boolean                      | true               |
 |                                   | thickness profile of the ``wrfinput`` file, rescaled to  |                              |                    |
 |                                   | reach the domain top.  If false, build it instead by     |                              |                    |
 |                                   | solving for the geometric stretch factor that fills the  |                              |                    |
 |                                   | domain starting from the thickest first layer in the     |                              |                    |
-|                                   | file.  Used only when ``avg_grid_faces_to_nodes`` is     |                              |                    |
-|                                   | false; a level whose grids do not reach the domain top   |                              |                    |
-|                                   | falls back to the geometric construction                 |                              |                    |
+|                                   | file.  Used only when ``terrain_reconstruction`` is not  |                              |                    |
+|                                   | ``average``; a level whose grids do not reach the domain |                              |                    |
+|                                   | top falls back to the geometric construction             |                              |                    |
 +-----------------------------------+----------------------------------------------------------+------------------------------+--------------------+
 | **erf.rebalance_wrf_input**       | Deprecated.  The state read from ``wrfinput`` and        | Boolean                      | true               |
 |                                   | ``wrfbdy`` is always rebalanced (hydrostatically         |                              |                    |
@@ -4444,6 +4493,11 @@ List of Parameters
 +----------------------------------+----------------------------------------------------------+--------------------+------------------+
 | **prob.hmax**                    | peak height [m] of the ``WoA`` and ``Cos4Hill`` custom   | Real               | 0.0              |
 |                                  | terrain                                                  |                    |                  |
++----------------------------------+----------------------------------------------------------+--------------------+------------------+
+| **prob.a**                       | for the ``WoA`` custom terrain with ``prob.hmax`` = 0,   | Real > 0           | 0.5 (``WoA``),   |
+|                                  | the hill is ``8a^3/(x^2+4a^2)`` with peak height and     |                    | 5000.0           |
+|                                  | half-width ``2a`` [m]; for ``ScharMountain``, the        |                    | (``Schar``)      |
+|                                  | half-width [m] of the envelope                           |                    |                  |
 +----------------------------------+----------------------------------------------------------+--------------------+------------------+
 | **prob.z_offset**                | vertical offset [m] applied by the ``WoA``,              | Real               | 0.0              |
 |                                  | ``RaisedFlat``, ``Cos4Hill`` and ``TriangularRidge``     |                    |                  |
@@ -6427,9 +6481,10 @@ atmospheric cell), ``start_datetime`` and the
 |                                                    | of the surface: the first step prints a warning when it is |                    |                  |
 |                                                    | above the estimated stable step of the balance (65 s for   |                    |                  |
 |                                                    | the defaults). Needs seb_snow_enable (giving it without,   |                    |                  |
-|                                                    | even as false, stops at start-up); stops with              |                    |                  |
-|                                                    | seb_soil_freezing_enable. false: constant snow albedo, no  |                    |                  |
-|                                                    | density, results unchanged                                 |                    |                  |
+|                                                    | even as false, stops at start-up). With                    |                    |                  |
+|                                                    | seb_soil_freezing_enable the latent heat of the surface    |                    |                  |
+|                                                    | ice uses this heat capacity. false: constant snow albedo,  |                    |                  |
+|                                                    | no density, results unchanged                              |                    |                  |
 +----------------------------------------------------+------------------------------------------------------------+--------------------+------------------+
 | **erf.radiation.seb_snow_density_min_kg_m3**       | Density of new snow [kg/m^3] (Douville et al. 1995, Eq.    | Real > 0 and < the | 100.0            |
 |                                                    | 13: 100). Must be below seb_snow_density_max_kg_m3. Giving | maximum; stops at  |                  |
@@ -6470,6 +6525,21 @@ atmospheric cell), ``start_datetime`` and the
 |                                                    | al. 1995, Eq. 17: 70 mm). Giving it without                |                    |                  |
 |                                                    | seb_snow_ageing_enable stops at start-up                   |                    |                  |
 +----------------------------------------------------+------------------------------------------------------------+--------------------+------------------+
+| **erf.radiation.seb_snow_canopy_masking**          | The canopy masks the snow and the snow under it melts at a | Boolean            | false            |
+|                                                    | temperature of its own (Douville et al. 1995, Eqs. 20-23). |                    |                  |
+|                                                    | The snow covers the canopy by h / (h + 5 z0), h the snow   |                    |                  |
+|                                                    | depth and z0 the Z0MVT of the land-use category; the       |                    |                  |
+|                                                    | apparent vegetation fraction enters the heat capacity of   |                    |                  |
+|                                                    | the surface, the albedo (one snow-free albedo for ground   |                    |                  |
+|                                                    | and canopy) and the snow temperature (1 - veg) T_s + veg   |                    |                  |
+|                                                    | T_deep of the melt. The evaporation and the soil ice keep  |                    |                  |
+|                                                    | the snow-free vegetation fraction. true needs              |                    |                  |
+|                                                    | seb_snow_ageing_enable, seb_deep_prognostic_enable (T_deep |                    |                  |
+|                                                    | evolves) and seb_vegetation_type; giving it without        |                    |                  |
+|                                                    | seb_snow_enable or seb_snow_ageing_enable, even as false,  |                    |                  |
+|                                                    | stops at start-up. false: the snow covers the canopy as it |                    |                  |
+|                                                    | covers the ground, results unchanged                       |                    |                  |
++----------------------------------------------------+------------------------------------------------------------+--------------------+------------------+
 | **erf.radiation.seb_soil_freezing_enable**         | Water of the force-restore soil freezes and melts, after   | Boolean            | false            |
 |                                                    | Boone et al. (2000), Sec. 3a: an ice content in the        |                    |                  |
 |                                                    | surface layer (seb_moisture_layer_depth_m) and one in the  |                    |                  |
@@ -6498,8 +6568,10 @@ atmospheric cell), ``start_datetime`` and the
 |                                                    | one porosity for the run, not each column's soil type's.   |                    |                  |
 |                                                    | Water columns hold no soil ice. Not included:              |                    |                  |
 |                                                    | sublimation of soil ice and the change of the soil thermal |                    |                  |
-|                                                    | coefficient with ice. false: no soil ice, results          |                    |                  |
-|                                                    | unchanged                                                  |                    |                  |
+|                                                    | coefficient with ice. With seb_snow_ageing_enable the      |                    |                  |
+|                                                    | latent heat of the surface ice uses the heat capacity of   |                    |                  |
+|                                                    | the surface with snow (their Eq. 1). false: no soil ice,   |                    |                  |
+|                                                    | results unchanged                                          |                    |                  |
 +----------------------------------------------------+------------------------------------------------------------+--------------------+------------------+
 | **erf.radiation.seb_soil_ice_sfc_default**         | Ice content of the surface layer at the start [m^3/m^3 of  | Real in [0,        | 0.0              |
 |                                                    | liquid water equivalent], every land column and level; a   | porosity - 0.01];  |                  |
@@ -7193,8 +7265,8 @@ Initialization, Terrain and Vertical Mesh
 
 * :ref:`Grid Stretching <inputs-grid-stretching>` -- ``erf.grid_stretching_ratio``,
   ``erf.initial_dz``, ``erf.terrain_z_levels``
-* :ref:`Initialization <inputs-initialization>` -- ``erf.avg_grid_faces_to_nodes``,
-  ``erf.init_type``, ``erf.nc_bdy_file``,
+* :ref:`Initialization <inputs-initialization>` -- ``erf.init_type``,
+  ``erf.terrain_reconstruction``, ``erf.nc_bdy_file``,
   ``erf.sounding_type``, ``erf.use_real_bcs``, ``erf.wrfinput_zlevels_from_file``
 * :ref:`Terrain <inputs-terrain>` -- ``erf.flat_terrain``, ``erf.terrain_type``;
   ``erf.buildings_type`` is in :ref:`Buildings <sec:BuildingsInputs>`
@@ -7328,6 +7400,11 @@ ignoring them.
 | **erf.anelastic**                              | deprecated; set ``erf.compressibility_type`` instead.  | 0, 1 (per-level)               | warns if present;      |
 |                                                | 1 maps to ``Anelastic`` and 0 to                       |                                | aborts if given along  |
 |                                                | ``FullyCompressible``                                  |                                | with the new key       |
++------------------------------------------------+--------------------------------------------------------+--------------------------------+------------------------+
+| **erf.avg_grid_faces_to_nodes**                | deprecated; set ``erf.terrain_reconstruction``         | true, false                    | warns if present;      |
+|                                                | instead.  ``true`` maps to ``average``; ``false``      |                                | aborts if it           |
+|                                                | leaves the default, ``lim4`` (set ``exact`` for the    |                                | contradicts the new    |
+|                                                | behavior ``false`` had before)                         |                                | key                    |
 +------------------------------------------------+--------------------------------------------------------+--------------------------------+------------------------+
 | **erf.substepping_type**                       | deprecated; set ``erf.timestepping_type`` instead.     | None, Implicit (per-level)     | warns if present;      |
 |                                                | At FullyCompressible levels ``Implicit`` maps to       |                                | aborts if given along  |
