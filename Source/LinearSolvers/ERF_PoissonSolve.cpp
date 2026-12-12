@@ -307,10 +307,66 @@ void ERF::project_momenta (int lev, double l_time, double l_dt_d, Vector<MultiFa
     // If at lev > 0 we must first fill the momenta at the c/f interface with interpolated coarse values
     //
     if (lev > 0) {
+        // The coarse/fine fill below also sets the fine faces that lie on a non-periodic domain
+        // face (its band is built from the complement of the fine grids, which includes the cells
+        // outside the domain).  On an inflow face the normal momentum is a boundary condition, not
+        // a coarse/fine value: the projection keeps it (homogeneous Neumann for phi) and every
+        // other fill puts the boundary value back, so the momentum the projection balances must be
+        // that value too.  Keep it across the fill.
+        const bool xlo_in = (domain_bc_type[0] == "Inflow");
+        const bool xhi_in = (domain_bc_type[3] == "Inflow");
+        const bool ylo_in = (domain_bc_type[1] == "Inflow");
+        const bool yhi_in = (domain_bc_type[4] == "Inflow");
+        const Box& domain = Geom(lev).Domain();
+        MultiFab xmom_bc, ymom_bc;
+        if (xlo_in || xhi_in) {
+            xmom_bc.define(mom_mf[IntVars::xmom].boxArray(), mom_mf[IntVars::xmom].DistributionMap(), 1, 0);
+            MultiFab::Copy(xmom_bc, mom_mf[IntVars::xmom], 0, 0, 1, 0);
+        }
+        if (ylo_in || yhi_in) {
+            ymom_bc.define(mom_mf[IntVars::ymom].boxArray(), mom_mf[IntVars::ymom].DistributionMap(), 1, 0);
+            MultiFab::Copy(ymom_bc, mom_mf[IntVars::ymom], 0, 0, 1, 0);
+        }
+
         set_cf_fill_options(lev, true);
         FillSetHorizontalMomentaCF(lev, l_time, mom_mf[IntVars::xmom], mom_mf[IntVars::ymom]);
         FillSetZMomentumCF(lev, l_time, mom_mf[IntVars::zmom]);
         set_cf_fill_options(lev, false);
+
+        if (xlo_in || xhi_in) {
+            for (MFIter mfi(mom_mf[IntVars::xmom]); mfi.isValid(); ++mfi) {
+                const Box& vbx = mfi.validbox();
+                const Array4<Real>& mom_arr = mom_mf[IntVars::xmom].array(mfi);
+                const Array4<const Real>& bc_arr = xmom_bc.const_array(mfi);
+                if (xlo_in && vbx.smallEnd(0) == domain.smallEnd(0)) {
+                    ParallelFor(makeSlab(vbx,0,domain.smallEnd(0)), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                        mom_arr(i,j,k) = bc_arr(i,j,k);
+                    });
+                }
+                if (xhi_in && vbx.bigEnd(0) == domain.bigEnd(0)+1) {
+                    ParallelFor(makeSlab(vbx,0,domain.bigEnd(0)+1), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                        mom_arr(i,j,k) = bc_arr(i,j,k);
+                    });
+                }
+            }
+        }
+        if (ylo_in || yhi_in) {
+            for (MFIter mfi(mom_mf[IntVars::ymom]); mfi.isValid(); ++mfi) {
+                const Box& vbx = mfi.validbox();
+                const Array4<Real>& mom_arr = mom_mf[IntVars::ymom].array(mfi);
+                const Array4<const Real>& bc_arr = ymom_bc.const_array(mfi);
+                if (ylo_in && vbx.smallEnd(1) == domain.smallEnd(1)) {
+                    ParallelFor(makeSlab(vbx,1,domain.smallEnd(1)), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                        mom_arr(i,j,k) = bc_arr(i,j,k);
+                    });
+                }
+                if (yhi_in && vbx.bigEnd(1) == domain.bigEnd(1)+1) {
+                    ParallelFor(makeSlab(vbx,1,domain.bigEnd(1)+1), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                        mom_arr(i,j,k) = bc_arr(i,j,k);
+                    });
+                }
+            }
+        }
     }
 
     // Make sure the solver only sees the levels over which we are solving
