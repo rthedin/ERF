@@ -11,6 +11,7 @@
        drifted by tens of K in a 5 m over 10 m boundary-layer run. Such runs change; runs
        whose refined levels do not touch an inflow face, runs with a uniform inflow, and
        compressible runs do not
+
     -- Terrain from wrfinput and met_em files: new erf.terrain_reconstruction = average,
        exact or lim4 chooses how the nodal heights are built from the file's cell-centered
        heights, and the default is now lim4, a fourth-order reconstruction from the cells
